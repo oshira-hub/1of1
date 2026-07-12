@@ -1,35 +1,554 @@
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace = game:GetService("Workspace")
+local Players          = game:GetService("Players")
+local ReplicatedStorage= game:GetService("ReplicatedStorage")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local localPlayer      = Players.LocalPlayer
 
-print("made by oshira-hub")
+-------------------------------------------------
+-- 0. BRAINROTCARD 1OF1 HOOKS
+-------------------------------------------------
 
-local BrainrotCard = require(ReplicatedStorage.Shared.BrainrotCard)
-local OverheadController = require(ReplicatedStorage.Controllers.AnimalOverheadController)
+local forcedOneOfOne = {}
 
-local oldObserve
-oldObserve = hookfunction(BrainrotCard.ObserveOneOfOne, function(record, callback)
-    return oldObserve(record, function(_)
-        callback(true)
-    end)
-end)
+local BrainrotCard = ReplicatedStorage:FindFirstChild("Shared")
+	and ReplicatedStorage.Shared:FindFirstChild("BrainrotCard")
+	and require(ReplicatedStorage.Shared.BrainrotCard)
 
-local originalPopulate
-originalPopulate = hookfunction(OverheadController.Populate, function(self, data)
-    originalPopulate(self, data)
-    local banner = data.Overhead:FindFirstChild("1OF1Banner")
-    if banner then
-        banner.Visible = true
-    end
-end)
-
-for _, instance in ipairs(Workspace:GetDescendants()) do
-    if instance.Name == "1OF1Banner" then
-        instance.Visible = true
-    end
+if BrainrotCard then
+	local oldIsOneOfOne
+	oldIsOneOfOne = hookfunction(BrainrotCard.IsOneOfOne, function(record)
+		if forcedOneOfOne[record.Index] then return true end
+		return oldIsOneOfOne(record)
+	end)
+	local oldObserve
+	oldObserve = hookfunction(BrainrotCard.ObserveOneOfOne, function(record, callback)
+		return oldObserve(record, function(value)
+			if forcedOneOfOne[record.Index] then callback(true) else callback(value) end
+		end)
+	end)
+else
+	warn("[AnimalPodiumScanner] BrainrotCard not found – card hooks skipped.")
 end
 
-Workspace.DescendantAdded:Connect(function(instance)
-    if instance.Name == "1OF1Banner" then
-        instance.Visible = true
-    end
+-------------------------------------------------
+-- 1. STYLE TOKENS  (blue gradient palette)
+-------------------------------------------------
+
+-- Five close-but-distinct blue tones derived from rgb(95,171,216)
+local G1 = Color3.fromRGB(95,  171, 216)   -- base sky
+local G2 = Color3.fromRGB(82,  158, 207)   -- slightly deeper
+local G3 = Color3.fromRGB(108, 182, 222)   -- slightly lighter/greener
+local G4 = Color3.fromRGB(72,  148, 200)   -- muted, darker
+local G5 = Color3.fromRGB(118, 190, 228)   -- pale highlight
+
+local C = {
+	bg0       = Color3.fromRGB(10, 18, 26),
+	bg1       = Color3.fromRGB(14, 24, 34),
+	bg2       = Color3.fromRGB(20, 32, 44),
+	bg3       = Color3.fromRGB(16, 26, 38),
+	accent    = G1,
+	accentDim = G4,
+	accentSec = G5,
+	-- frosted glass for buttons / toggles
+	glassWhite     = Color3.fromRGB(230, 240, 255),
+	glassBg        = Color3.fromRGB(200, 215, 235),
+	toggleOff      = Color3.fromRGB(160, 185, 210),
+	toggleOn       = G2,
+	knob           = Color3.fromRGB(240, 248, 255),
+	textPri        = Color3.fromRGB(210, 230, 248),
+	textMuted      = Color3.fromRGB(100, 130, 160),
+	warnText       = Color3.fromRGB(255, 200, 80),
+	warnBg         = Color3.fromRGB(45, 32, 8),
+	green          = Color3.fromRGB(100, 210, 130),
+	inputBg        = Color3.fromRGB(10, 16, 24),
+	tweenFast      = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	tweenMed       = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+	toggleW        = 40,
+	toggleH        = 20,
+	knobSz         = 16,
+}
+
+-- Frosted transparency levels
+local GLASS_TRANS  = 0.70   -- buttons & toggle tracks at rest
+local GLASS_HOVER  = 0.55   -- buttons on hover
+
+-------------------------------------------------
+-- BACKGROUND ASSET — swap this ID whenever you want
+-------------------------------------------------
+
+local BG_ASSET_ID     = "rbxassetid://81767899440204"
+local BG_TRANSPARENCY = 0.10
+local BG_SCALE_TYPE   = Enum.ScaleType.Crop
+
+-------------------------------------------------
+-- 2. HELPERS
+-------------------------------------------------
+
+local function corner(p, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = r or UDim.new(0, 8)
+	c.Parent = p
+	return c
+end
+
+local function stroke(p, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color           = color or C.accent
+	s.Thickness       = thickness or 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent          = p
+	return s
+end
+
+-- Five-stop gradient from G1→G2→G3→G4→G5 applied to a GuiObject's UIGradient
+local function applyBlueGradient(obj, rotation)
+	local grad = Instance.new("UIGradient")
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0.00, G1),
+		ColorSequenceKeypoint.new(0.25, G2),
+		ColorSequenceKeypoint.new(0.50, G3),
+		ColorSequenceKeypoint.new(0.75, G4),
+		ColorSequenceKeypoint.new(1.00, G5),
+	})
+	grad.Rotation = rotation or 90
+	grad.Parent   = obj
+	return grad
+end
+
+-- Frosted button helper: semi-transparent white-ish TextButton
+local function makeFrostBtn(parent, text, w, h, anchorX, posX, posY)
+	local btn = Instance.new("TextButton")
+	btn.Size                  = UDim2.new(0, w, 0, h)
+	btn.AnchorPoint           = Vector2.new(anchorX or 1, 0.5)
+	btn.Position              = UDim2.new(1, posX, 0.5, posY or 0)
+	btn.BackgroundColor3      = C.glassWhite
+	btn.BackgroundTransparency = GLASS_TRANS
+	btn.BorderSizePixel       = 0
+	btn.Font                  = Enum.Font.GothamBlack
+	btn.TextSize              = 14
+	btn.TextColor3            = Color3.fromRGB(255, 255, 255)
+	btn.Text                  = text
+	btn.ZIndex                = 3
+	btn.Parent                = parent
+	corner(btn, UDim.new(0, 5))
+	-- subtle gloss stroke
+	local s = Instance.new("UIStroke")
+	s.Color           = Color3.fromRGB(255, 255, 255)
+	s.Thickness       = 1
+	s.Transparency    = 0.5
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent          = btn
+	return btn
+end
+
+-------------------------------------------------
+-- 3. GUI DIMENSIONS
+-------------------------------------------------
+
+local PANEL_W = 280
+local TITLE_H = 36
+local MIN_H   = TITLE_H
+
+-------------------------------------------------
+-- 4. ROOT GUI + MAIN FRAME
+-------------------------------------------------
+
+local gui = Instance.new("ScreenGui")
+gui.Name           = "AnimalPodiumGui"
+gui.ResetOnSpawn   = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.DisplayOrder   = 99
+gui.IgnoreGuiInset = true
+gui.Parent         = localPlayer:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size                   = UDim2.new(0, PANEL_W, 0, MIN_H)
+mainFrame.AnchorPoint            = Vector2.new(0.5, 0.5)
+mainFrame.Position               = UDim2.new(0.5, 0, 0.5, 0)
+mainFrame.BackgroundColor3       = C.bg1
+mainFrame.BackgroundTransparency = 0.08
+mainFrame.ClipsDescendants       = false
+mainFrame.Active                 = true
+mainFrame.Parent                 = gui
+corner(mainFrame, UDim.new(0, 10))
+stroke(mainFrame, C.accent, 2.2)   -- thicker outline
+
+-------------------------------------------------
+-- 4a. BACKGROUND IMAGE — covers the entire panel including title bar
+-------------------------------------------------
+
+local bgImage = Instance.new("ImageLabel")
+bgImage.Name                   = "Background"
+bgImage.Size                   = UDim2.fromScale(1, 1)
+bgImage.Position               = UDim2.fromOffset(0, 0)
+bgImage.BackgroundTransparency = 1
+bgImage.Image                  = BG_ASSET_ID
+bgImage.ImageTransparency      = BG_TRANSPARENCY
+bgImage.ScaleType              = BG_SCALE_TYPE
+bgImage.ZIndex                 = 0
+bgImage.ClipsDescendants       = true
+bgImage.Parent                 = mainFrame
+corner(bgImage, UDim.new(0, 10))
+
+-------------------------------------------------
+-- 5. TITLE BAR  (transparent — bg image shows through)
+-------------------------------------------------
+
+local titleBar = Instance.new("Frame")
+titleBar.Size                   = UDim2.new(1, 0, 0, TITLE_H)
+titleBar.BackgroundTransparency = 1        -- fully transparent; image bleeds through
+titleBar.BorderSizePixel        = 0
+titleBar.Active                 = true
+titleBar.Selectable             = true
+titleBar.ZIndex                 = 2
+titleBar.Parent                 = mainFrame
+
+-- NO titleBarFill, NO accentLine separator
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size               = UDim2.new(1, -80, 1, 0)
+titleLabel.Position           = UDim2.new(0, 14, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Font               = Enum.Font.GothamBlack
+titleLabel.TextSize           = 13
+titleLabel.TextXAlignment     = Enum.TextXAlignment.Left
+titleLabel.Text               = "https://discord.gg/kgg6DuvmDb @Oshira hub"
+titleLabel.ZIndex             = 3
+titleLabel.Parent             = titleBar
+applyBlueGradient(titleLabel, 0)   -- gradient on the text label itself
+
+-- Close button — frosted glass
+local closeBtn = makeFrostBtn(titleBar, "x", 28, 20, 1, -8)
+closeBtn.TextColor3 = Color3.fromRGB(255, 180, 180)
+
+closeBtn.MouseButton1Click:Connect(function() gui:Destroy() end)
+closeBtn.MouseEnter:Connect(function()
+	TweenService:Create(closeBtn, C.tweenFast, { BackgroundTransparency = GLASS_HOVER }):Play()
 end)
+closeBtn.MouseLeave:Connect(function()
+	TweenService:Create(closeBtn, C.tweenFast, { BackgroundTransparency = GLASS_TRANS }):Play()
+end)
+
+-- Minimize button — frosted glass
+local minBtn = makeFrostBtn(titleBar, "–", 28, 20, 1, -42)
+
+minBtn.MouseButton1Click:Connect(function() end)   -- wired below after applyMinimized defined
+minBtn.MouseEnter:Connect(function()
+	TweenService:Create(minBtn, C.tweenFast, { BackgroundTransparency = GLASS_HOVER }):Play()
+end)
+minBtn.MouseLeave:Connect(function()
+	TweenService:Create(minBtn, C.tweenFast, { BackgroundTransparency = GLASS_TRANS }):Play()
+end)
+
+-------------------------------------------------
+-- 6. CONTENT FRAME
+-------------------------------------------------
+
+local contentFrame = Instance.new("Frame")
+contentFrame.Position               = UDim2.new(0, 0, 0, TITLE_H)
+contentFrame.Size                   = UDim2.new(1, 0, 1, -TITLE_H)
+contentFrame.BackgroundTransparency = 1
+contentFrame.ClipsDescendants       = true
+contentFrame.Parent                 = mainFrame
+
+local scrollFrame = Instance.new("ScrollingFrame")
+scrollFrame.Size                   = UDim2.fromScale(1, 1)
+scrollFrame.BackgroundTransparency = 1
+scrollFrame.BorderSizePixel        = 0
+scrollFrame.ScrollBarThickness     = 3
+scrollFrame.ScrollBarImageColor3   = G3
+scrollFrame.CanvasSize             = UDim2.new(0, 0, 0, 0)
+scrollFrame.AutomaticCanvasSize    = Enum.AutomaticSize.Y
+scrollFrame.ScrollingDirection     = Enum.ScrollingDirection.Y
+scrollFrame.Parent                 = contentFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding             = UDim.new(0, 6)
+listLayout.SortOrder           = Enum.SortOrder.LayoutOrder
+listLayout.FillDirection       = Enum.FillDirection.Vertical
+listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+listLayout.VerticalAlignment   = Enum.VerticalAlignment.Top
+listLayout.Parent              = scrollFrame
+
+local listPad = Instance.new("UIPadding")
+listPad.PaddingTop    = UDim.new(0, 10)
+listPad.PaddingBottom = UDim.new(0, 10)
+listPad.PaddingLeft   = UDim.new(0, 10)
+listPad.PaddingRight  = UDim.new(0, 10)
+listPad.Parent        = scrollFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Name               = "StatusLabel"
+statusLabel.Text               = "Waiting for plot…"
+statusLabel.Size               = UDim2.new(1, 0, 0, 36)
+statusLabel.BackgroundTransparency = 1
+statusLabel.TextColor3         = C.textMuted
+statusLabel.TextSize           = 12
+statusLabel.Font               = Enum.Font.Gotham
+statusLabel.LayoutOrder        = 9999
+statusLabel.Visible            = true
+statusLabel.Parent             = scrollFrame
+
+-------------------------------------------------
+-- 7. RESIZE PANEL
+-------------------------------------------------
+
+local MAX_CONTENT_H = 400
+
+local function resizePanel()
+	local contentH = listLayout.AbsoluteContentSize.Y + 20
+	local targetH  = math.min(contentH, MAX_CONTENT_H) + TITLE_H
+	TweenService:Create(mainFrame, C.tweenMed, {
+		Size = UDim2.new(0, PANEL_W, 0, math.max(targetH, MIN_H))
+	}):Play()
+end
+
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(resizePanel)
+
+-------------------------------------------------
+-- 8. MINIMIZE / RESTORE
+-------------------------------------------------
+
+local isMinimized = false
+local animating   = false
+
+local function applyMinimized(instant)
+	contentFrame.Visible = not isMinimized
+	minBtn.Text          = isMinimized and "+" or "–"
+	if isMinimized then
+		if instant then
+			mainFrame.Size = UDim2.new(0, PANEL_W, 0, MIN_H)
+		else
+			TweenService:Create(mainFrame, C.tweenMed,
+				{ Size = UDim2.new(0, PANEL_W, 0, MIN_H) }):Play()
+		end
+	else
+		if not instant then resizePanel() end
+	end
+end
+
+minBtn.MouseButton1Click:Connect(function()
+	if animating then return end
+	isMinimized = not isMinimized
+	applyMinimized(false)
+end)
+
+-------------------------------------------------
+-- 9. DRAG
+-------------------------------------------------
+
+do
+	local dragging, dragStart, startPos = false, nil, nil
+	titleBar.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		dragging  = true
+		dragStart = input.Position
+		startPos  = mainFrame.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+			end
+		end)
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement
+			and input.UserInputType ~= Enum.UserInputType.Touch then return end
+		local delta = input.Position - dragStart
+		mainFrame.Position = UDim2.new(
+			startPos.X.Scale, startPos.X.Offset + delta.X,
+			startPos.Y.Scale, startPos.Y.Offset + delta.Y
+		)
+	end)
+end
+
+-------------------------------------------------
+-- 10. CARD BUILDERS
+-------------------------------------------------
+
+local function clearCards()
+	for _, c in ipairs(scrollFrame:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+end
+
+-- Frosted toggle track + knob
+local function makeToggle(parent, isOn)
+	local track = Instance.new("Frame")
+	track.AnchorPoint           = Vector2.new(1, 0.5)
+	track.Position              = UDim2.new(1, -8, 0.5, 0)
+	track.Size                  = UDim2.new(0, C.toggleW, 0, C.toggleH)
+	track.BackgroundColor3      = isOn and C.glassWhite or C.glassWhite
+	track.BackgroundTransparency = GLASS_TRANS
+	track.Parent                = parent
+	corner(track, UDim.new(1, 0))
+	-- gloss border
+	local ts = Instance.new("UIStroke")
+	ts.Color           = Color3.fromRGB(255, 255, 255)
+	ts.Thickness       = 1
+	ts.Transparency    = 0.45
+	ts.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	ts.Parent          = track
+
+	-- active tint overlay (only visible when on)
+	local tint = Instance.new("Frame")
+	tint.Size                   = UDim2.fromScale(1, 1)
+	tint.BackgroundColor3       = G2
+	tint.BackgroundTransparency = isOn and 0.55 or 1
+	tint.BorderSizePixel        = 0
+	tint.ZIndex                 = track.ZIndex + 1
+	tint.Parent                 = track
+	corner(tint, UDim.new(1, 0))
+
+	local knob = Instance.new("Frame")
+	knob.Size             = UDim2.new(0, C.knobSz, 0, C.knobSz)
+	knob.Position         = isOn
+		and UDim2.new(0, C.toggleW - C.knobSz - 2, 0.5, -C.knobSz / 2)
+		or  UDim2.new(0, 2, 0.5, -C.knobSz / 2)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BackgroundTransparency = 0.1
+	knob.ZIndex           = track.ZIndex + 2
+	knob.Parent           = track
+	corner(knob, UDim.new(1, 0))
+	-- knob gloss
+	local ks = Instance.new("UIStroke")
+	ks.Color           = Color3.fromRGB(255, 255, 255)
+	ks.Thickness       = 1
+	ks.Transparency    = 0.3
+	ks.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	ks.Parent          = knob
+
+	return track, knob, tint
+end
+
+local function setToggleState(track, knob, tint, on)
+	TweenService:Create(tint, C.tweenFast, {
+		BackgroundTransparency = on and 0.55 or 1
+	}):Play()
+	TweenService:Create(knob, C.tweenFast, {
+		Position = on
+			and UDim2.new(0, C.toggleW - C.knobSz - 2, 0.5, -C.knobSz / 2)
+			or  UDim2.new(0, 2, 0.5, -C.knobSz / 2)
+	}):Play()
+end
+
+local function createCard(layoutOrder, podiumName, animalName, generation, overhead, isDuplicate)
+	local row = Instance.new("Frame")
+	row.Name             = "Card_" .. podiumName
+	row.Size             = UDim2.new(1, 0, 0, isDuplicate and 68 or 50)
+	row.BackgroundColor3 = C.bg2
+	row.BackgroundTransparency = 0.35
+	row.LayoutOrder      = layoutOrder
+	row.Parent           = scrollFrame
+	corner(row, UDim.new(0, 7))
+	stroke(row, G4, 1)
+
+	row.MouseEnter:Connect(function()
+		TweenService:Create(row, C.tweenFast, { BackgroundTransparency = 0.20 }):Play()
+	end)
+	row.MouseLeave:Connect(function()
+		TweenService:Create(row, C.tweenFast, { BackgroundTransparency = 0.35 }):Play()
+	end)
+
+	local badge = Instance.new("Frame")
+	badge.Size             = UDim2.new(0, 24, 0, 24)
+	badge.Position         = UDim2.new(0, 8, 0, isDuplicate and 22 or 13)
+	badge.BackgroundColor3 = G4
+	badge.BackgroundTransparency = 0.4
+	badge.BorderSizePixel  = 0
+	badge.Parent           = row
+	corner(badge, UDim.new(0, 5))
+
+	local badgeLabel = Instance.new("TextLabel")
+	badgeLabel.Size               = UDim2.fromScale(1, 1)
+	badgeLabel.BackgroundTransparency = 1
+	badgeLabel.Font               = Enum.Font.GothamBlack
+	badgeLabel.TextSize           = 11
+	badgeLabel.TextColor3         = G5
+	badgeLabel.Text               = podiumName
+	badgeLabel.Parent             = badge
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Size               = UDim2.new(1, -110, 0, 18)
+	nameLabel.Position           = UDim2.new(0, 38, 0, isDuplicate and 22 or 8)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Font               = Enum.Font.GothamBold
+	nameLabel.TextSize           = 12
+	nameLabel.TextColor3         = C.textPri
+	nameLabel.TextXAlignment     = Enum.TextXAlignment.Left
+	nameLabel.TextTruncate       = Enum.TextTruncate.AtEnd
+	nameLabel.Text               = animalName
+	nameLabel.Parent             = row
+
+	local genLabel = Instance.new("TextLabel")
+	genLabel.Size               = UDim2.new(1, -110, 0, 14)
+	genLabel.Position           = UDim2.new(0, 38, 0, isDuplicate and 42 or 28)
+	genLabel.BackgroundTransparency = 1
+	genLabel.Font               = Enum.Font.Gotham
+	genLabel.TextSize           = 10
+	genLabel.TextColor3         = C.green
+	genLabel.TextXAlignment     = Enum.TextXAlignment.Left
+	genLabel.Text               = generation
+	genLabel.Parent             = row
+
+	if isDuplicate then
+		local warnBar = Instance.new("Frame")
+		warnBar.Size             = UDim2.new(1, -2, 0, 18)
+		warnBar.Position         = UDim2.fromOffset(1, 1)
+		warnBar.BackgroundColor3 = C.warnBg
+		warnBar.BorderSizePixel  = 0
+		warnBar.ZIndex           = 2
+		warnBar.ClipsDescendants = true
+		warnBar.Parent           = row
+		corner(warnBar, UDim.new(0, 6))
+
+		local warnFill = Instance.new("Frame")
+		warnFill.Size             = UDim2.new(1, 0, 0, 6)
+		warnFill.Position         = UDim2.new(0, 0, 1, -6)
+		warnFill.BackgroundColor3 = C.warnBg
+		warnFill.BorderSizePixel  = 0
+		warnFill.Parent           = warnBar
+
+		local warnLabel = Instance.new("TextLabel")
+		warnLabel.Size               = UDim2.new(1, -10, 1, 0)
+		warnLabel.Position           = UDim2.fromOffset(8, 0)
+		warnLabel.BackgroundTransparency = 1
+		warnLabel.Font               = Enum.Font.GothamBold
+		warnLabel.TextSize           = 9
+		warnLabel.TextColor3         = C.warnText
+		warnLabel.TextXAlignment     = Enum.TextXAlignment.Left
+		warnLabel.ZIndex             = 3
+		warnLabel.Text               = "⚠  Duplicate —  MAY CAUSE BUGS/COPIES"
+		warnLabel.Parent             = warnBar
+	end
+
+	local banner = overhead and overhead:FindFirstChild("1OF1Banner")
+	local isOn   = banner and banner.Visible or false
+
+	local track, knob, tint = makeToggle(row, isOn)
+	track.Position    = UDim2.new(1, -8, 0, isDuplicate and 26 or 15)
+	track.AnchorPoint = Vector2.new(1, 0)
+
+	local function toggle()
+		if not banner then
+			banner = overhead and overhead:FindFirstChild("1OF1Banner")
+		end
+		isOn = not isOn
+		if banner then banner.Visible = isOn end
+		if isOn then
+			forcedOneOfOne[animalName] = true
+		else
+			forcedOneOfOne[animalName] = nil
+		end
+		setToggleState(track, knob, tint, isOn)
+	end
+
+	local hitBtn = Instance.new("TextButton")
+	hitBtn.Size                  = UDim2.new(0, C.toggleW + 8, 0, C.toggleH + 8)
+	hitBtn.AnchorPoint           = Vector2.new(1, 0)
+	hitBtn.Position              = UDim2.new(1, -4, 0, isDuplicate and 22 or 11)
+	hitBtn.BackgroundTransparency = 1
+	hitBtn.Text                  = ""
+	hitBtn.ZIndex                = 4
+	hitBtn.Parent      	hitBtn.Parent      
